@@ -1,14 +1,23 @@
-from flask import Flask, jsonify, request, g
+import os
+
+from flask import Flask, g, jsonify, request
 from flask_cors import CORS
-from db import get_conn
-from search.fuzzy_match import fuzzy_match
 from psycopg2 import errors
 from werkzeug.security import check_password_hash, generate_password_hash
-from auth import login_required, make_token
-app = Flask(__name__)
-CORS(app)
 
-# Database query helper
+from auth import current_user_id, login_required, make_token
+from db import get_conn
+from search.fuzzy_match import fuzzy_match
+
+app = Flask(__name__)
+CORS(app, origins=[os.getenv("FRONTEND_ORIGIN", "http://localhost:5173")])
+
+# Every snippet query joins the users table so each result carries its owner's username
+SELECT_SNIPPETS = (
+    "SELECT s.*, u.username FROM snippets s JOIN users u ON u.id = s.user_id"
+)
+
+
 def query_db(sql, params=(), fetch="all"):
     # fetch: "all", "one", or None (for statements that return nothing)
     with get_conn() as conn:
@@ -18,8 +27,12 @@ def query_db(sql, params=(), fetch="all"):
                 return cur.fetchall()
             if fetch == "one":
                 return cur.fetchone()
-    # leaving the `with get_conn()` block commits automatically and rolls back on the case an exception is raised
-@app.post("/register") # Route to register a new user
+    
+
+
+#accounts
+
+@app.post("/register")
 def register():
     data = request.get_json() or {}
     username = (data.get("username") or "").strip()
@@ -29,7 +42,7 @@ def register():
     try:
         row = query_db(
             "INSERT INTO users (username, password_hash) VALUES (%s, %s) RETURNING id",
-            (username, generate_password_hash(password)),  # store the hash, never the password
+            (username, generate_password_hash(password)),  # store the hash not the password
             fetch="one",
         )
     except errors.UniqueViolation:
@@ -38,7 +51,7 @@ def register():
 
 
 @app.post("/login")
-def login(): # Route to log in an existing user
+def login():
     data = request.get_json() or {}
     username = (data.get("username") or "").strip()
     row = query_db(
@@ -54,56 +67,79 @@ def login(): # Route to log in an existing user
 
 @app.get("/me")
 @login_required
-def me(): # a quick way to test that a token works
+def me():
     return jsonify(user_id=g.user_id)
 
 
-# route to create a new snippet
+#snippets
 @app.post("/snippets")
+@login_required
 def create_snippet():
     data = request.get_json()
     if not data or not data.get("title") or not data.get("content"):
         return jsonify(error="title and content are required"), 400
     row = query_db(
-        "INSERT INTO snippets (title, content, source) VALUES (%s, %s, %s) RETURNING *",
-        (data["title"], data["content"], data.get("source")),
+        "INSERT INTO snippets (user_id, title, content, source, is_public) "
+        "VALUES (%s, %s, %s, %s, %s) RETURNING *",
+        (
+            g.user_id,  # the owner comes from the token not from the request body
+            data["title"],
+            data["content"],
+            data.get("source"),
+            bool(data.get("is_public", False)),
+        ),
         fetch="one",
     )
     return jsonify(row), 201
 
-# route to list all snippets
+
 @app.get("/snippets")
-def list_snippets():
-    return jsonify(query_db("SELECT * FROM snippets ORDER BY created_at DESC"))
-# route to search snippets
+@login_required
+def list_my_snippets():
+    rows = query_db(
+        SELECT_SNIPPETS + " WHERE s.user_id = %s ORDER BY s.created_at DESC",
+        (g.user_id,),
+    )
+    return jsonify(rows)
+
+
+@app.get("/snippets/public")
+def list_public_snippets():
+    rows = query_db(
+        SELECT_SNIPPETS + " WHERE s.is_public = TRUE ORDER BY s.created_at DESC"
+    )
+    return jsonify(rows)
+
+
 @app.get("/snippets/search")
 def search_snippets():
-    # Read the search settings from the URL
-    q = request.args.get("q", "").strip()            # the search text
-    mode = request.args.get("mode", "fuzzy")         # "exact" or "fuzzy"; defaults to fuzzy
-    max_edits = int(request.args.get("max_edits", 1))  # how many typos are allowed, URL values are text, and int() converts it
+    q = request.args.get("q", "").strip()
+    mode = request.args.get("mode", "fuzzy")      # "exact" or "fuzzy"
+    scope = request.args.get("scope", "mine")     # "mine" or "public"
+    max_edits = int(request.args.get("max_edits", 1))
 
-    # Nothing typed in the search box so return an empty list straight away
+    # Decide which snippets are allowed to be searched BEFORE searching
+    if scope == "public":
+        where, params = "s.is_public = TRUE", ()
+    else:
+        user_id = current_user_id()
+        if user_id is None:
+            return jsonify(error="login required"), 401
+        where, params = "s.user_id = %s", (user_id,)
+
     if not q:
         return jsonify([])
 
-    #  EXACT MODE database does the searching 
     if mode == "exact":
         rows = query_db(
-            "SELECT * FROM snippets WHERE title ILIKE %s OR content ILIKE %s",
-            (f"%{q}%", f"%{q}%"),   
+            SELECT_SNIPPETS
+            + f" WHERE {where} AND (s.title ILIKE %s OR s.content ILIKE %s)",
+            params + (f"%{q}%", f"%{q}%"),
         )
         return jsonify(rows)
 
-    #  FUZZY MODE: use our own matcher in Python 
-    results = []                                      # snippets that match will be collected here
-
-    # Load EVERY snippet from the database, then check each one ourselves
-    for row in query_db("SELECT * FROM snippets"):
-
-        # Run fuzzy_match on the title and on the content.
-        # It returns a number (typos needed) or None (no match within max_edits)
-        # The list keeps only the actual numbers, dropping the Nones.
+    results = []
+    for row in query_db(SELECT_SNIPPETS + f" WHERE {where}", params):
         scores = [
             s
             for s in (
@@ -112,43 +148,55 @@ def search_snippets():
             )
             if s is not None
         ]
-
-        # If the title OR the content matched, keep this snippet
         if scores:
-            # {**row, "score": ...} copies all the row's fields and adds a "score" field.
-            # min(scores) = the better of the two matches (lower = closer to exact).
             results.append({**row, "score": min(scores)})
-
-    # Best matches first: score 0 (perfect) comes before score 1 (one typo)
     results.sort(key=lambda r: r["score"])
-
-    # Send the list back to the caller as JSON
     return jsonify(results)
-# route to get a single snippet by ID
+
+
 @app.get("/snippets/<int:snippet_id>")
 def get_snippet(snippet_id):
-    row = query_db("SELECT * FROM snippets WHERE id = %s", (snippet_id,), fetch="one")
-    return (jsonify(row), 200) if row else (jsonify(error="not found"), 404)
+    row = query_db(
+        SELECT_SNIPPETS + " WHERE s.id = %s", (snippet_id,), fetch="one"
+    )
+    # visible if it's public or it's yours; otherwise pretend it doesn't exist
+    if row and (row["is_public"] or row["user_id"] == current_user_id()):
+        return jsonify(row), 200
+    return jsonify(error="not found"), 404
 
-# route to update a snippet by ID
+
 @app.put("/snippets/<int:snippet_id>")
+@login_required
 def update_snippet(snippet_id):
     data = request.get_json()
     if not data or not data.get("title") or not data.get("content"):
         return jsonify(error="title and content are required"), 400
     row = query_db(
-        "UPDATE snippets SET title = %s, content = %s, source = %s "
-        "WHERE id = %s RETURNING *",
-        (data["title"], data["content"], data.get("source"), snippet_id),
+        "UPDATE snippets SET title = %s, content = %s, source = %s, is_public = %s "
+        "WHERE id = %s AND user_id = %s RETURNING *",   #user_id: only the owner can edit
+        (
+            data["title"],
+            data["content"],
+            data.get("source"),
+            bool(data.get("is_public", False)),
+            snippet_id,
+            g.user_id,
+        ),
         fetch="one",
     )
     return (jsonify(row), 200) if row else (jsonify(error="not found"), 404)
 
-# route to delete a snippet by ID
+
 @app.delete("/snippets/<int:snippet_id>")
+@login_required
 def delete_snippet(snippet_id):
-    query_db("DELETE FROM snippets WHERE id = %s", (snippet_id,), fetch=None)
-    return "", 204
+    row = query_db(
+        "DELETE FROM snippets WHERE id = %s AND user_id = %s RETURNING id",
+        (snippet_id, g.user_id),                        #only the owner can delete
+        fetch="one",
+    )
+    return ("", 204) if row else (jsonify(error="not found"), 404)
+
 
 if __name__ == "__main__":
     app.run(port=3001, debug=True)
