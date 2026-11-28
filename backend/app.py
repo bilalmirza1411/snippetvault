@@ -28,7 +28,9 @@ def query_db(sql, params=(), fetch="all"):
             if fetch == "one":
                 return cur.fetchone()
     
-
+@app.get("/") #placeholder route for testing
+def home():
+    return jsonify(status="ok", name="Snippet Vault API")
 
 #accounts
 
