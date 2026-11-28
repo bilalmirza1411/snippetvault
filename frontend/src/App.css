@@ -1,13 +1,18 @@
 .app { max-width: 640px; margin: 0 auto; padding: 24px 16px; text-align: left; }
+.topbar { display: flex; justify-content: space-between; align-items: center; }
 .row { display: flex; gap: 8px; }
 .row input { flex: 1; }
 .col { display: flex; flex-direction: column; gap: 8px; }
+.auth { max-width: 320px; }
 input, textarea, select, button { padding: 8px; font: inherit; }
+button.link { background: none; border: none; text-decoration: underline; cursor: pointer; }
+.check { display: flex; align-items: center; gap: 8px; }
 .list { list-style: none; padding: 0; }
 .card { border: 1px solid #8884; border-radius: 8px; padding: 12px; margin: 12px 0; }
 .card-head { display: flex; justify-content: space-between; align-items: center; }
 .card h3 { margin: 0; }
-.actions { display: flex; gap: 8px; }
+.badge { font-size: 12px; font-weight: normal; border: 1px solid #8886; border-radius: 10px; padding: 1px 8px; margin-left: 6px; }
+.actions { display: flex; gap: 8px; align-items: center; }
 .meta { opacity: 0.7; }
 .error { color: #c0392b; }
 
