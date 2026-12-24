@@ -1,10 +1,12 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
+import ProgressButton from "./components/ProgressButton";
+import type { Status } from "./components/ProgressButton";
 
-// Props
+// Props = the things the parent (App) hands to this component
 type Props = {
-  api: string;                                       // the API address
-  onAuth: (token: string, username: string) => void; // a function to call after a successful login
+  api: string; // the API address
+  onAuth: (token: string, username: string) => void; // called after a successful login
 };
 
 export default function AuthForm({ api, onAuth }: Props) {
@@ -12,10 +14,12 @@ export default function AuthForm({ api, onAuth }: Props) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [status, setStatus] = useState<Status>("idle");
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError("");
+    setStatus("loading");
     try {
       const res = await fetch(`${api}/${isRegister ? "register" : "login"}`, {
         method: "POST",
@@ -25,11 +29,13 @@ export default function AuthForm({ api, onAuth }: Props) {
       const data = await res.json();
       if (!res.ok) {
         setError(data.error ?? "Something went wrong"); // show the message Flask sent
+        setStatus("idle");
         return;
       }
       onAuth(data.token, data.username); // tell App "we're logged in"
     } catch {
-      setError("Couldn't reach the API. Is Flask running?");
+      setError("Couldn't reach the API. Is it running?");
+      setStatus("idle");
     }
   }
 
@@ -52,9 +58,19 @@ export default function AuthForm({ api, onAuth }: Props) {
         required
       />
       {error && <p className="error">{error}</p>}
-      <button type="submit">{isRegister ? "Register" : "Log in"}</button>
-      <button type="button" className="link" onClick={() => setIsRegister(!isRegister)}>
-        {isRegister ? "Already have an account? Log in" : "No account? Register"}
+      <ProgressButton
+        status={status}
+        idle={isRegister ? "Register" : "Log in"}
+        loading={isRegister ? "Creating account…" : "Logging in…"}
+      />
+      <button
+        type="button"
+        className="link"
+        onClick={() => setIsRegister(!isRegister)}
+      >
+        {isRegister
+          ? "Already have an account? Log in"
+          : "No account? Register"}
       </button>
     </form>
   );
