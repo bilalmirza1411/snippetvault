@@ -184,7 +184,3 @@ Pushing to `main` redeploys both.
 - Add rate limiting on login and a password reset flow.
 - Add API tests alongside the existing algorithm tests.
 - Likes on public snippets.
-
-## License
-
-MIT (add a `LICENSE` file if you want to publish this as open source).
